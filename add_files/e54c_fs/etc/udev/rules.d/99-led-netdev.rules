@@ -1,0 +1,41 @@
+# /etc/udev/rules.d/99-led-netdev.rules
+#
+# Radxa E54C (DSA) 以太网 LED 绑定规则
+#
+# 板载 4 个 LAN/WAN LED 使用 gpio-leds + netdev trigger，
+# 需要把每个 LED 绑定到对应的 DSA 用户端口：
+#
+#   green:lan1  ->  eth0p2
+#   green:lan2  ->  eth0p1
+#   green:lan3  ->  eth0p0
+#   green:wan   ->  eth0p3
+#
+# netdev trigger 通过 /sys/class/leds/<led>/device_name 指定网卡，
+# 并在 /sys/class/leds/<led>/trigger 中激活 "netdev"。
+#
+# 注意：DSA 用户端口的 sysfs 路径形如
+#   /sys/devices/platform/fe1c0000.ethernet/mdio_bus/stmmac-0/stmmac-0:1d/net/eth0pX
+# 因此匹配 */mdio_bus/*/net/*（与 99-set-mac.rules 一致）。
+
+# 通用辅助：设置 LED 的 netdev trigger 并绑定网卡
+# 用法（在 RUN 中内联）：见下方各条规则
+
+# eth0p0 -> green:lan3
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0p0", \
+DEVPATH=="*/mdio_bus/*/net/*", \
+RUN+="/bin/sh -c 'echo netdev > /sys/class/leds/green:lan3/trigger; echo eth0p0 > /sys/class/leds/green:lan3/device_name; echo 1 > /sys/class/leds/green:lan3/link; echo 1 > /sys/class/leds/green:lan3/tx; echo 1 > /sys/class/leds/green:lan3/rx'"
+
+# eth0p1 -> green:lan2
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0p1", \
+DEVPATH=="*/mdio_bus/*/net/*", \
+RUN+="/bin/sh -c 'echo netdev > /sys/class/leds/green:lan2/trigger; echo eth0p1 > /sys/class/leds/green:lan2/device_name; echo 1 > /sys/class/leds/green:lan2/link; echo 1 > /sys/class/leds/green:lan2/tx; echo 1 > /sys/class/leds/green:lan2/rx'"
+
+# eth0p2 -> green:lan1
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0p2", \
+DEVPATH=="*/mdio_bus/*/net/*", \
+RUN+="/bin/sh -c 'echo netdev > /sys/class/leds/green:lan1/trigger; echo eth0p2 > /sys/class/leds/green:lan1/device_name; echo 1 > /sys/class/leds/green:lan1/link; echo 1 > /sys/class/leds/green:lan1/tx; echo 1 > /sys/class/leds/green:lan1/rx'"
+
+# eth0p3 -> green:wan
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0p3", \
+DEVPATH=="*/mdio_bus/*/net/*", \
+RUN+="/bin/sh -c 'echo netdev > /sys/class/leds/green:wan/trigger; echo eth0p3 > /sys/class/leds/green:wan/device_name; echo 1 > /sys/class/leds/green:wan/link; echo 1 > /sys/class/leds/green:wan/tx; echo 1 > /sys/class/leds/green:wan/rx'"
