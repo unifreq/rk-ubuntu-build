@@ -1,0 +1,23 @@
+# /etc/udev/rules.d/99-set-mac.rules
+#
+# Radxa E54C (DSA) MAC 地址初始化规则
+#
+# 该机型有 5 个以太网设备：
+#   eth0   (gmac1, CPU 口)  —— 不使用 nvmem 中的 MAC，脚本内部跳过
+#   eth0p0 ~ eth0p3         —— DSA 交换机的 4 个用户口，使用 nvmem 中的 MAC
+#
+# DSA 端口的 sysfs 路径形如：
+#   /sys/devices/platform/fe1c0000.ethernet/mdio_bus/stmmac-0/stmmac-0:1d/net/eth0p0
+# 因此需要匹配 */mdio_bus/*/net/*，原有的 */platform/*/net/* 无法匹配到这些端口。
+#
+# 同时保留对普通 platform 网卡（如 eth0）的匹配，脚本内部会按机型决定是否处理。
+
+# DSA 交换机端口（eth0p0 ~ eth0p3）
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="eth0p*", \
+DEVPATH=="*/mdio_bus/*/net/*", \
+RUN+="/bin/sh -c 'echo \"UDEV triggered for %k at $(date)\" >> /var/log/udev-debug.log; /usr/local/bin/set_mac.pl %k 2'"
+
+# 普通 platform 网卡（含 eth0/gmac1），脚本内部对 DSA 机型的 eth0 会跳过
+ACTION=="add", SUBSYSTEM=="net", KERNEL!="wl*", KERNEL!="eth0p*", \
+DEVPATH=="*/platform/*/net/*", \
+RUN+="/bin/sh -c 'echo \"UDEV triggered for %k at $(date)\" >> /var/log/udev-debug.log; /usr/local/bin/set_mac.pl %k 2'"
