@@ -1257,7 +1257,7 @@
                 },
                 "frmRate": {
                   "sw_aeT_frmRate_mode": "ae_frmRate_auto_mode",
-                  "sw_aeT_frmRate_val": 12
+                  "sw_aeT_frmRate_val": 30
                 },
                 "antiFlicker": {
                   "sw_aeT_antiFlicker_en": 1,
