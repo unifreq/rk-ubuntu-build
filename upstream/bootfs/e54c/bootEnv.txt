@@ -1,6 +1,6 @@
 verbosity=7
 bootlogo=false
-fdtfile=rockchip/rk3588s-radxa-e54c.dtb
+fdtfile=rockchip/rk3588s-radxa-e54c-dsa.dtb
 rootdev=/dev/mmcblk0p2
 rootfstype=btrfs 
 rootflags=compress=zstd:3
