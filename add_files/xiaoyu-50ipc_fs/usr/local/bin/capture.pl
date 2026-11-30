@@ -2,7 +2,7 @@
 #
 # capture.pl - Rockchip RV1126B 摄像头采集与显示管线
 #
-# 版本:  v3.3.4
+# 版本:  v3.4.0
 # 作者:  flippy <flippy@sina.com>
 # 许可:  GPL v2 (GNU General Public License version 2)
 #
@@ -18,7 +18,7 @@
 #
 #
 use strict;
-use constant VERSION => 'v3.3.4';
+use constant VERSION => 'v3.4.0';
 use constant AUTHOR  => 'flippy <flippy@sina.com>';
 use constant LICENSE => 'GPL v2';
 use warnings;
@@ -1239,14 +1239,51 @@ $ENV{GST_MPP_VIDEODEC_DEFAULT_FORMAT}   = 'NV12';
 $ENV{GST_VIDEO_CONVERT_USE_RGA}         = 1;
 $ENV{GST_VIDEO_FLIP_USE_RGA}            = 1;
 
+# 强制让 sensor 退出 streaming 状态.
+# SIGKILL 下 ffmpeg/gst 无法执行 VIDIOC_STREAMOFF, sensor 会停留在 streaming,
+# 下一次启动 s_stream(1) 时驱动发现 on == streaming 直接 return, 但硬件仍在出流,
+# 状态机错乱 -> 再次 restart 时极易触发 sensor 上电时序问题 (整机卡死).
+# 这里在 SIGKILL 之前/之后用 v4l2-ctl 主动 streamoff 一次, 保证硬件状态干净.
+sub force_streamoff {
+    my ($dev) = @_;
+    return unless defined $dev && -e $dev;
+    # --stream-count=0 只做 STREAMON/STREAMOFF 配对, 不取帧, 立即返回
+    system("timeout 3 v4l2-ctl -d $dev --stream-mmap=0 --stream-count=0 >/dev/null 2>&1");
+}
+
 # 信号升级阶梯: SIGINT(优雅) -> 轮询退出 -> SIGTERM -> 轮询 -> SIGKILL(兜底)
 # 解决某些 sensor 下 ffmpeg/gst 收到 SIGINT 后阻塞在 streamoff/编码器排空导致卡死:
 #   正常 sensor 走优雅关闭, 卡死 sensor 被限时保证 SIGKILL, 避免 --stop 无限挂起
+#
+# 重要: ffmpeg 必须直接 SIGKILL, 不能走 SIGINT/SIGTERM 优雅退出!
+#   实测 ffmpeg 8.1.2 收到 SIGINT/SIGTERM 后进入 drain 收尾流程, 但 V4L2 读取线程
+#   (dmx0:video4linux) 仍在持续 DQBUF/QBUF, 而编码器/muxer 已停止消费, 导致滤镜链
+#   帧队列无限堆积 (每帧 NV12 2560x1440 = 5.5MB), RSS 在 2 秒内从 250MB 暴涨到 1.5GB+,
+#   在 1GB/4GB 无 swap 机器上直接触发 OOM 卡死. -max_muxing_queue_size 只限制 muxer
+#   输出队列, 管不到上游滤镜链, 无效.
+#   SIGKILL 由内核直接终止进程, 不进入 drain 流程, exit_mmap 一次性释放所有映射,
+#   无堆积窗口. 进程被强杀后无法自己 streamoff, 由 force_streamoff 兜底 (此时设备已
+#   释放, v4l2-ctl 可成功 STREAMON/STREAMOFF 配对).
 sub stop_escalate {
-    my ($pat, $grace_s) = @_;
+    my ($pat, $grace_s, $dev, $force_kill) = @_;
     $grace_s //= 2;
     my @pids = proc_find($pat);
     return 0 unless @pids;
+
+    # 直接 SIGKILL 模式 (ffmpeg): 跳过优雅退出, 避免 drain 阶段内存暴涨
+    if ($force_kill) {
+        kill(9, @pids);
+        # 等待内核回收 (SIGKILL 不可捕获, 通常 <100ms)
+        my $dl = time() + 2;
+        while (time() < $dl) {
+            @pids = grep { proc_alive($_) } @pids;
+            last unless @pids;
+            select(undef, undef, undef, 0.1);
+        }
+        # 进程已退出, 设备已释放, 主动 streamoff 保证 sensor 退出 streaming
+        force_streamoff($dev);
+        return 1;
+    }
 
     # 1. SIGINT 优雅停止, 轮询等待退出 (proc_alive 内部回收已退出子进程)
     kill(2, @pids);
@@ -1270,6 +1307,8 @@ sub stop_escalate {
 
     # 3. SIGKILL 兜底 (不可捕获, 保证终止)
     kill(9, @pids);
+    # 进程被强杀, 无法自己 streamoff; 主动补一次, 避免 sensor 卡在 streaming
+    force_streamoff($dev);
     return 1;
 }
 
@@ -1281,10 +1320,12 @@ sub stop_apps {
     print $lfh "STOP";
     close $lfh;
 
-    my $ffk = stop_escalate($FF_PAT, 2);
+    # ffmpeg 直接 SIGKILL (force_kill=1): 避免 SIGINT/SIGTERM drain 阶段内存暴涨
+    my $ffk = stop_escalate($FF_PAT, 2, $FF_DEV, 1);
     if ($ffk) { print "1. 停止推流\n"; }
 
-    my $gstk = stop_escalate($GST_PAT, 1);
+    # gst 保持优雅退出 (不涉及 V4L2 drain 暴涨问题)
+    my $gstk = stop_escalate($GST_PAT, 1, $GST_DEV, 0);
     if ($gstk) { print "2. 停止本地显示\n"; }
 
     # 兜底清理音频采集进程 (arecord 由 ffmpeg 被杀后的 SIGPIPE 带出)
@@ -1433,13 +1474,25 @@ if ($SE) {
     # 帧率统一由 -vf fps 控制 (实测 mpp 可从 PTS 正确识别 30/15), 不再使用输出端 -r
     my $vf = osd_build_vf($OE, $OFONT, $OTEXT, $OTS, $OTSF, $OFS, $CW, $CH, $SFPS);
 
+    # muxer 队列上限: 按输出帧率动态计算, 覆盖约 2 秒的 RTSP 输出端短暂阻塞.
+    #   单位是 packet(视频 1 帧=1 packet). 30fps -> 60, 120fps -> 240.
+    #   下限 64 (低帧率留足余量), 上限 512 (防止异常时队列无限增长吃内存).
+    #   默认 1000 帧在高帧率下会吃几十 MB, 故显式限制.
+    my $mux_q = $SFPS * 2;
+    $mux_q = 64  if $mux_q < 64;
+    $mux_q = 512 if $mux_q > 512;
+    # 内存受限优化 (RV1126B 1GB 无 swap, 256MB 被 CMA 预留, 用户态仅 ~700MB):
+    #   -flush_packets 0      减少 RTSP 输出缓冲
     $ff_cmd = $audio_pipe
-            . "ffmpeg -use_wallclock_as_timestamps 1 -fflags nobuffer -f v4l2 -framerate $CFPS -video_size \"${CW}x${CH}\" "
+            . "ffmpeg -use_wallclock_as_timestamps 1 -fflags nobuffer"
+            . " -f v4l2 -framerate $CFPS -video_size \"${CW}x${CH}\" "
             . "-pix_fmt nv12 -i $FF_DEV"
             . $audio_in
             . " -vf \"${vf}\" "
             . "-vcodec $EC $enc_params"
             . $audio_out
+            . " -max_muxing_queue_size ${mux_q}"
+            . " -flush_packets 0"
             . " -rtsp_transport ${RTS} -f rtsp \"$RTSP\"";
 
     print "🎬 FFmpeg 命令: $ff_cmd\n";

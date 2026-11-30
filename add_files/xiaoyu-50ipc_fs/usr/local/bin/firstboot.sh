@@ -684,7 +684,7 @@ function extend_config() {
 					ln -sf sc850sl_CMK-OT2115-PC1_30IRC-F16_3840x2160_30fps.json sc850sl_xiaoyu_50ipc.json
 					cd /etc
 					cp capture.conf capture.conf.backup
-					cp capture.conf.hevc_3k30 capture.conf
+					cp capture.conf.hevc_2k30 capture.conf
 					;;
 		esac
 		ls -l

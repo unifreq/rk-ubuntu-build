@@ -37,7 +37,7 @@ from urllib.parse import urlparse, parse_qs
 # ---------------------------------------------------------------------------
 # 常量与配置
 # ---------------------------------------------------------------------------
-VERSION = "1.3.4"                    # 软件版本
+VERSION = "1.4.0"                    # 软件版本
 SERVICE = "capture.service"
 CONF_PATH = "/etc/capture.conf"
 CONF_DEFAULT = "/etc/capture.conf.default"   # 首次启动备份的默认配置
@@ -232,8 +232,18 @@ def run_cmd(cmd, timeout=15):
         return -1, "", str(e)
 
 
+# 串行化所有 systemctl 操作: ThreadingHTTPServer 每个请求一个线程,
+# 前端超时重试或用户连点"应用"会并发发起多个 restart, 导致 capture.pl
+# 的 stop/start 交错, gst/ffmpeg 在 streamoff 未完成时被再次 streamon,
+# 进而触发 sensor 上电时序问题 (整机卡死). 这里用全局锁保证同一时刻
+# 只有一个 systemctl 动作在跑.
+_SERVICE_LOCK = threading.Lock()
+
+
 def sysctl(*args):
-    return run_cmd(["systemctl"] + list(args), timeout=30)
+    # TimeoutStopSec=20 + RestartSec=5 + 启动耗时, 30s 太紧, 提到 60s
+    with _SERVICE_LOCK:
+        return run_cmd(["systemctl"] + list(args), timeout=60)
 
 
 def _load_shadow_hash(user):
