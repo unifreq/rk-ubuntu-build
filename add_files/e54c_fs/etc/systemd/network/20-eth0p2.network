@@ -1,0 +1,5 @@
+[Match]
+Name=eth0p2
+
+[Network]
+Bridge=br0

@@ -1,0 +1,63 @@
+# 完整对应 debian 的 
+# /etc/systemd/network/05-eth0.network
+# /etc/systemd/network/10-br0.netdev
+# /etc/systemd/network/20-eth0p0.network
+# /etc/systemd/network/20-eth0p1.network
+# /etc/systemd/network/20-eth0p2.network
+# /etc/systemd/network/20-eth0p3.network
+# /etc/systemd/network/30-br0.network
+
+network:
+  version: 2
+  renderer: networkd
+
+  ethernets:
+    # ---------- DSA conduit 接口 ----------
+    # 对应 /etc/systemd/network/05-eth0.network
+    # 仅由 DSA 子系统内部使用，不参与 IP 寻址
+    # dhcp4 和 dhcp6 配置为yes 是为了兼容 openwrt switch 驱动, 
+    # 当采用DSA驱动时, 无论dhcp 是 yes 还是 no 均无影响
+    eth0:
+      dhcp4: yes
+      dhcp6: yes
+      # 对应 LinkLocalAddressing=no
+      link-local: []
+      # 对应 IPv6AcceptRA=no
+      accept-ra: no
+      # 避免 systemd-networkd-wait-online 阻塞启动
+      optional: true
+
+    # ---------- DSA 用户端口（仅作为桥接成员） ----------
+    # 对应 /etc/systemd/network/20-eth0p0.network ~ 20-eth0p3.network
+    # 不配置任何地址，仅加入 br0 做二层转发
+    eth0p0:
+      dhcp4: no
+    eth0p1:
+      dhcp4: no
+    eth0p2:
+      dhcp4: no
+    eth0p3:
+      dhcp4: no
+
+  # ---------- 桥接设备 ----------
+  # 对应 /etc/systemd/network/10-br0.netdev + 30-br0.network
+  bridges:
+    br0:
+      interfaces:
+        - eth0p0
+        - eth0p1
+        - eth0p2
+        - eth0p3
+      # 对应 DHCP=ipv4
+      dhcp4: yes
+      # 对应 ConfigureWithoutCarrier=yes
+      ignore-carrier: true
+      # 对应 UseDNS=true
+      dhcp4-overrides:
+        use-dns: true
+      parameters:
+        # 对应 STP=no
+        stp: false
+        # 对应 ForwardDelaySec=0
+        forward-delay: 0
+

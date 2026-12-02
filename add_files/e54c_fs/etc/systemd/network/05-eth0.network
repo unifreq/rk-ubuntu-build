@@ -1,0 +1,7 @@
+[Match]
+Name=eth0
+
+[Network]
+LinkLocalAddressing=no
+DHCP=yes
+IPv6AcceptRA=no

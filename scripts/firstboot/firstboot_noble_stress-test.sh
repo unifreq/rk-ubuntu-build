@@ -86,9 +86,12 @@ function daemon_reload() {
 }
 
 function enable_service() {
-	echo "disable service $1 ... "
-	systemctl enable $1
-	echo "done"
+	echo "enable service $1 ... "
+	if systemctl enable $1; then
+		echo "done"
+	else
+		echo "failed"
+	fi
 	echo
 }
 
@@ -158,6 +161,10 @@ function get_ifnames() {
 		cd /sys/class/net
 		local eths=$(ls -d eth* 2>/dev/null)
 		local ens=$(ls -d en* 2>/dev/null)
+		# DSA 机型：存在 eth0p* 用户口时，conduit eth0 不参与 IP 分配
+		if ls -d eth0p* >/dev/null 2>&1;then
+			eths=$(ls -d eth0p* 2>/dev/null)
+		fi
 		echo "$eths $ens"
 	)
 }
@@ -177,6 +184,7 @@ EOF
 network:
   version: 2
   renderer: NetworkManager
+  ethernets:
 EOF
 	fi
 }
@@ -212,7 +220,7 @@ function write_yml_routes() {
 	cat >> $yml <<EOF
       routes:
 EOF
-	for to_via in "$routes";do
+	for to_via in $routes;do
 		to=$(echo $to_via | awk -F ':' '{print $1}')
 		via=$(echo $to_via | awk -F ':' '{print $2}')
 		cat >> $yml <<EOF
@@ -228,7 +236,7 @@ function write_yml_dns() {
 	local search_domain=$3
 	cat >> $yml <<EOF
       nameservers:
-        addresses: [$DNS]
+        addresses: [$dns]
 EOF
 	if [ "$search_domain" != "" ];then
 		cat >> $yml <<EOF
@@ -246,8 +254,8 @@ function create_netplan_config() {
 	local routes
 
 	write_yml_head "$yml" "$renderer"
-	# networkd
-	if [ "$renderer" == "networkd" ];then
+	# networkd / NetworkManager 均写接口
+	if [ "$renderer" == "networkd" ] || [ "$renderer" == "NetworkManager" ];then
 		if_idx=1
 		while [ "$1" != "" ];do
 			# get variables
@@ -293,11 +301,192 @@ function create_netplan_config() {
 			shift
 			let if_idx++
 		done
-	fi #networkd
+	fi #networkd / NetworkManager
 	chmod 600 $yml
 	echo 'done'
 	echo
 }
+
+function create_ifupdown_config() {
+	local if_idx
+	local ips
+	local routes
+	local ifs_home="/etc/network/interfaces.d"
+
+	# ifupdown
+	if_idx=1
+	while [ "$1" != "" ];do
+		# get variables
+		case $if_idx in
+			1) ips=$IF1_IPS
+			   routes=$IF1_ROUTES
+			   ;;
+			2) ips=$IF2_IPS
+			   routes=$IF2_ROUTES
+			   ;;
+			3) ips=$IF3_IPS
+			   routes=$IF3_ROUTES
+			   ;;
+			4) ips=$IF4_IPS
+			   routes=$IF4_ROUTES
+			   ;;
+			*) ips=""
+			   routes=""
+			   ;;
+		esac # end get variables
+
+		# ip address
+		case $ips in
+			dhcp)	echo "allow-hotplug $1" >> ${ifs_home}/$1
+				echo "iface $1 inet dhcp" >> ${ifs_home}/$1
+				;;
+			  '')	echo "iface $1 inet manual" >> ${ifs_home}/$1
+				;;
+			   *)	echo "allow-hotplug $1" >> ${ifs_home}/$1
+				echo "iface $1 inet static" >> ${ifs_home}/$1
+				# address: 多地址按逗号拆行
+				for a in $(echo $ips | tr ',' ' ');do
+					echo "  address $a" >> ${ifs_home}/$1
+				done
+
+				# gateway
+				if [ "$routes" != "" ];then
+					echo "  gateway $routes" >> ${ifs_home}/$1
+				fi # end routes
+
+				# dns
+				if [ "$DNS" != "" ];then
+					# DNS split by space
+					echo "  dns-nameservers $DNS" >> ${ifs_home}/$1
+				fi
+				;;
+		esac # end ip addr
+
+		# next ifname
+		shift
+		let if_idx++
+	done
+
+	echo 'done'
+	echo
+}
+
+function enable_nm_for_wifi() {
+	if [ ! -f /lib/systemd/system/NetworkManager.service ] && \
+	   [ ! -f /usr/lib/systemd/system/NetworkManager.service ];then
+		echo "NetworkManager not installed, skip nmtui support"
+		return
+	fi
+
+	echo "enable NetworkManager for WiFi (nmtui), wired managed by networkd"
+	mkdir -p /etc/NetworkManager/conf.d
+	cat > /etc/NetworkManager/conf.d/10-unmanaged-wired.conf <<EOF
+[main]
+dns=systemd-resolved
+
+[keyfile]
+unmanaged-devices=type:ethernet;type:bridge
+EOF
+
+	# 防止之前被 mask
+	systemctl unmask NetworkManager.service 2>/dev/null
+	enable_service NetworkManager.service
+}
+
+function apply_custom_network() {
+	echo "custom network mode: use preset config from rootfs"
+
+	# 确保 systemd-networkd 未被 mask，并同时启用 service 与 socket
+	# （networkd 由 socket 激活，只 enable service 可能不生效）
+	systemctl unmask systemd-networkd.service 2>/dev/null
+	systemctl unmask systemd-networkd.socket 2>/dev/null
+	enable_service systemd-networkd.socket
+	enable_service systemd-networkd.service
+
+	# 预置的 netplan 与 /etc/systemd/network 可共存：
+	# - Ubuntu 固件走 netplan（renderer: networkd）
+	# - Debian 固件直接走 systemd-networkd
+	# 两者最终都由 systemd-networkd 执行，不冲突
+	if ls /etc/netplan/*.yaml >/dev/null 2>&1; then
+		echo "found preset netplan config, apply via netplan"
+		netplan apply
+	else
+		echo "use preset systemd-networkd config"
+		systemctl unmask systemd-resolved.service 2>/dev/null
+		enable_service systemd-resolved.service
+	fi
+
+	# 避免 wait-online 因 br0 DHCP 慢而阻塞启动
+	systemctl disable systemd-networkd-wait-online.service 2>/dev/null
+
+	echo 'done'
+}
+
+function create_networkd_config() {
+	local dir="/etc/systemd/network"
+	local if_idx=1
+	local ips
+	local routes
+	mkdir -p $dir
+	rm -f /etc/netplan/00-default-config.yaml
+
+	while [ "$1" != "" ];do
+		case $if_idx in
+			1) ips=$IF1_IPS
+			   routes=$IF1_ROUTES
+			   ;;
+			2) ips=$IF2_IPS
+			   routes=$IF2_ROUTES
+			   ;;
+			3) ips=$IF3_IPS
+			   routes=$IF3_ROUTES
+			   ;;
+			4) ips=$IF4_IPS
+			   routes=$IF4_ROUTES
+			   ;;
+			*) ips=""
+			   routes=""
+			   ;;
+		esac
+
+		local f="$dir/10-$1.network"
+		printf '[Match]\nName=%s\n\n[Network]\n' "$1" > $f
+		case $ips in
+			dhcp)	echo "DHCP=yes" >> $f
+				;;
+			  '')	echo "LinkLocalAddressing=no" >> $f
+				;;
+			   *)	echo "DHCP=no" >> $f
+				for a in $(echo $ips | tr ',' ' ');do
+					echo "Address=$a" >> $f
+				done
+				for r in $routes;do
+					to=${r%%:*}
+					via=${r##*:}
+					if [ "$to" == "default" ];then
+						echo "Gateway=$via" >> $f
+					else
+						echo "Route=$to via $via" >> $f
+					fi
+				done
+				;;
+		esac
+		chmod 644 $f
+		shift
+		let if_idx++
+	done
+
+	if [ -n "$DNS" ];then
+		mkdir -p /etc/systemd/resolved.conf.d
+		{
+			echo "[Resolve]"
+			echo "DNS=$(echo $DNS | tr ',' ' ')"
+			[ -n "$SEARCH_DOMAIN" ] && echo "Domains=$SEARCH_DOMAIN"
+		} > /etc/systemd/resolved.conf.d/10-firstboot.conf
+	fi
+	echo 'done'
+}
+
 
 function config_network() {
 	local conf="/etc/firstboot_network.conf"
@@ -305,37 +494,57 @@ function config_network() {
 		source $conf
 	fi
 
-	local ifnames=$(get_ifnames)
-	if [ "$ifnames" != "" ];then
-		[ -z "${NETPLAN_BACKEND}" ] && NETPLAN_BACKEND="ifupdown"
-		case ${NETPLAN_BACKEND} in
-			NetworkManager)	# netplan with NetworkManager
-					create_netplan_config ${NETPLAN_BACKEND} $ifnames
-					stop_service NetworkManager.service
-					stop_service systemd-networkd.service
-					disable_service systemd-networkd.service
-					enable_service NetworkManager.service
-					start_service NetworkManager.service
-					netplan apply
-					;;
-			networkd)	# netplan with networkd
-					create_netplan_config ${NETPLAN_BACKEND} $ifnames
-					stop_service NetworkManager.service
-					stop_service systemd-networkd.service
-					disable_service NetworkManager.service
-					enable_service systemd-networkd.service
-					start_service systemd-networkd.service
-					netplan apply
-					;;
-			ifupdown*)	# ifupdown or ifupdown2
-					stop_service systemd-networkd.service
-					disable_service systemd-networkd.service
-					enable_service networking.service
-					stop_service networking.service
-					start_service networking.service
-					;;
-		esac
-	fi
+	# 兼容旧变量名
+	[ -z "${NET_BACKEND}" ] && NET_BACKEND="${NETPLAN_BACKEND}"
+	[ -z "${NET_BACKEND}" ] && NET_BACKEND="ifupdown"
+
+	# 停用 ifupdown（与 networkd/NM 都冲突）
+	stop_service networking.service
+	disable_service networking.service
+
+	# 默认启用 NM 管 WiFi（nmtui），有线摘给 networkd
+	enable_nm_for_wifi
+
+	case ${NET_BACKEND} in
+		custom)
+				apply_custom_network
+				;;
+		networkd)
+				local ifnames=$(get_ifnames)
+				[ -z "$ifnames" ] && { echo "no ethernet, skip"; return; }
+				create_networkd_config $ifnames
+				enable_service systemd-networkd.service
+				enable_service systemd-resolved.service
+				;;
+		netplan-networkd)
+				local ifnames=$(get_ifnames)
+				[ -z "$ifnames" ] && { echo "no ethernet, skip"; return; }
+				create_netplan_config networkd $ifnames
+				enable_service systemd-networkd.service
+				netplan apply
+				;;
+		netplan-nm|NetworkManager)
+				rm -f /etc/NetworkManager/conf.d/10-unmanaged-wired.conf
+				local ifnames=$(get_ifnames)
+				[ -z "$ifnames" ] && { echo "no ethernet, skip"; return; }
+				create_netplan_config NetworkManager $ifnames
+				enable_service NetworkManager.service
+				netplan apply
+				;;
+		ifupdown*)
+				stop_service NetworkManager.service
+				disable_service NetworkManager.service
+				local ifnames=$(get_ifnames)
+				[ -z "$ifnames" ] && { echo "no ethernet, skip"; return; }
+				create_ifupdown_config $ifnames
+				enable_service networking.service
+				;;
+		*)
+				echo "unknown NET_BACKEND: ${NET_BACKEND}, fallback to networkd"
+				NET_BACKEND=networkd
+				config_network
+				;;
+	esac
 }
 
 function disable_suspend() {

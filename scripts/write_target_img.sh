@@ -260,6 +260,9 @@ EOF
 	conf="etc/firstboot_network.conf"
 	touch $conf
 	echo "Create $conf ... "
+	if [ -n "${NET_BACKEND}" ];then
+		echo "NET_BACKEND=${NET_BACKEND}" >> $conf
+	fi
 	if [ -n "${NETPLAN_BACKEND}" ];then
 		echo "NETPLAN_BACKEND=${NETPLAN_BACKEND}" >> $conf
 		#if [ "${NETPLAN_BACKEND}" == "networkd" ];then
