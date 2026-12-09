@@ -38,12 +38,23 @@ sudo apt install -y \
     f2fs-tools     # F2FS支持
 ```
 
-### 跨架构支持 (仅x86)
-启用ARM64模拟：
+### 跨架构支持 (x86 / aarch64 交叉构建)
+构建目标架构由 env 文件中的 `TARGET_ARCH` 变量决定，支持 `arm64`（默认）与 `armhf`。
+
+在 x86_64 主机上构建 arm64 目标时，启用 ARM64 模拟：
 ```bash
 sudo apt install -y qemu-user-static
 sudo update-binfmts --enable qemu-aarch64
 ```
+
+在 x86_64 或 aarch64 主机上构建 armhf 目标时，启用 ARM32 模拟：
+```bash
+sudo apt install -y qemu-user-static
+sudo update-binfmts --enable qemu-arm
+```
+
+> 说明：`qemu-user-static` 同时提供 `qemu-aarch64-static` 与 `qemu-arm-static`，
+> `mkrootfs.sh` 会根据 `TARGET_ARCH` 自动选择对应的 qemu 二进制。
 
 ### 内核处理
 自定义内核集成工具：
@@ -74,6 +85,8 @@ env/
 ├── linux/           # Linux发行版配置
 │   ├── focal.env    # Ubuntu 20.04
 │   ├── jammy-xfce.env  # Ubuntu 22.04 XFCE桌面版
+│   ├── trixie-rkmd-new.env        # Debian 13 (arm64)
+│   ├── trixie-rkmd-new-armhf.env  # Debian 13 (armhf)
 │   └── ...
 ├── machine/         # 设备型号
 │   ├── h68k.env     # H68K开发板
@@ -140,12 +153,20 @@ modules-5.10.160-rk35xx-flippy-2412a.tar.gz
 # 语法: ./mkrootfs.sh <系统版本>
 sudo ./mkrootfs.sh focal          # Ubuntu 20.04
 sudo ./mkrootfs.sh jammy-xfce     # Ubuntu 22.04 XFCE桌面版
+sudo ./mkrootfs.sh trixie-rkmd-new-armhf  # Debian 13 armhf 平台
 ```
 
-🔍 **参数解析**  
+🔍 **参数解析**
 `<系统版本>` 对应 `env/linux/` 目录下的 `.env` 文件，例如：
 - `focal` → `env/linux/focal.env`
 - `jammy-xfce` → `env/linux/jammy-xfce.env`
+- `trixie-rkmd-new-armhf` → `env/linux/trixie-rkmd-new-armhf.env`
+
+🔍 **目标架构**
+目标架构由 env 文件中的 `TARGET_ARCH` 变量控制：
+- 未设置时默认为 `arm64`（向后兼容）
+- 设为 `armhf` 时构建 32 位 ARM rootfs
+- 不同架构的 rootfs 输出到 `build/<DIST_ALIAS>/`，互不覆盖
 
 ### 2. 生成目标镜像
 ```bash
@@ -171,6 +192,32 @@ export SOURCES_LIST_WORK="${WORKDIR}/conf/focal/sources.list.work"
 export SOURCES_LIST_ORIG="${WORKDIR}/conf/focal/sources.list"
 export OS_RELEASE="focal"
 export DIST_ALIAS="focal"
+```
+
+### 目标架构变量 `TARGET_ARCH`
+| 取值    | debootstrap 架构 | qemu 二进制            | 原生主机架构 |
+|---------|------------------|------------------------|--------------|
+| `arm64` | arm64            | qemu-aarch64-static    | aarch64      |
+| `armhf` | armhf            | qemu-arm-static        | armv7l       |
+
+示例（armhf 平台）：
+```ini
+# env/linux/trixie-rkmd-new-armhf.env 片段
+export OS_RELEASE="trixie"
+export DIST_ALIAS="trixie-rkmd-new-armhf"
+export TARGET_ARCH="armhf"
+export CHROOT_LOCAL_DEBS_HOME="${WORKDIR}/debs/armhf/trixie"
+```
+
+### 本地 deb 目录结构
+本地 deb 按架构与发行版分层存放：
+```
+debs/
+├── trixie/          # arm64 本地 deb
+│   └── install.list
+└── armhf/
+    └── trixie/      # armhf 本地 deb（当前为空，后续补充）
+        └── install.list
 ```
 
 ## Actions 使用说明

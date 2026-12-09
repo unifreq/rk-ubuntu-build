@@ -37,12 +37,23 @@ sudo apt install -y \
     f2fs-tools     # For F2FS support
 ```
 
-### Cross-Architecture Support (x86 Only)
-Enable ARM64 emulation:
+### Cross-Architecture Support (x86 / aarch64 cross-build)
+The target architecture is controlled by the `TARGET_ARCH` variable in the env file, supporting `arm64` (default) and `armhf`.
+
+When building an arm64 target on an x86_64 host, enable ARM64 emulation:
 ```bash
 sudo apt install -y qemu-user-static
 sudo update-binfmts --enable qemu-aarch64
 ```
+
+When building an armhf target on an x86_64 or aarch64 host, enable ARM32 emulation:
+```bash
+sudo apt install -y qemu-user-static
+sudo update-binfmts --enable qemu-arm
+```
+
+> Note: `qemu-user-static` provides both `qemu-aarch64-static` and `qemu-arm-static`.
+> `mkrootfs.sh` automatically selects the correct qemu binary based on `TARGET_ARCH`.
 
 ### Kernel Handling
 For custom kernel integration:
@@ -73,6 +84,8 @@ env/
 ├── linux/           # Linux distributions
 │   ├── focal.env    # Ubuntu 20.04
 │   ├── jammy-xfce.env  # Ubuntu 22.04 with XFCE
+│   ├── trixie-rkmd-new.env        # Debian 13 (arm64)
+│   ├── trixie-rkmd-new-armhf.env  # Debian 13 (armhf)
 │   └── ...
 ├── machine/         # Device models
 │   ├── h68k.env     # For H68K board
@@ -139,12 +152,20 @@ modules-5.10.160-rk35xx-flippy-2412a.tar.gz
 # Syntax: ./mkrootfs.sh <linux-flavor>
 sudo ./mkrootfs.sh focal          # Ubuntu 20.04
 sudo ./mkrootfs.sh jammy-xfce     # Ubuntu 22.04 with XFCE
+sudo ./mkrootfs.sh trixie-rkmd-new-armhf  # Debian 13 for armhf platform
 ```
 
-🔍 **Parameter Explanation**  
+🔍 **Parameter Explanation**
 `<linux-flavor>` corresponds to `.env` files in `env/linux/` directory. For example:
 - `focal` → `env/linux/focal.env`
 - `jammy-xfce` → `env/linux/jammy-xfce.env`
+- `trixie-rkmd-new-armhf` → `env/linux/trixie-rkmd-new-armhf.env`
+
+🔍 **Target Architecture**
+The target architecture is controlled by the `TARGET_ARCH` variable in the env file:
+- Defaults to `arm64` when unset (backward compatible)
+- Set to `armhf` to build a 32-bit ARM rootfs
+- Rootfs of different architectures are output to `build/<DIST_ALIAS>/` without overwriting each other
 
 ### 2. Generate Target Image
 ```bash
@@ -170,6 +191,32 @@ export SOURCES_LIST_WORK="${WORKDIR}/conf/focal/sources.list.work"
 export SOURCES_LIST_ORIG="${WORKDIR}/conf/focal/sources.list"
 export OS_RELEASE="focal"
 export DIST_ALIAS="focal"
+```
+
+### Target Architecture Variable `TARGET_ARCH`
+| Value   | debootstrap arch | qemu binary            | Native host arch |
+|---------|------------------|------------------------|------------------|
+| `arm64` | arm64            | qemu-aarch64-static    | aarch64          |
+| `armhf` | armhf            | qemu-arm-static        | armv7l           |
+
+Example (armhf platform):
+```ini
+# Snippet of env/linux/trixie-rkmd-new-armhf.env
+export OS_RELEASE="trixie"
+export DIST_ALIAS="trixie-rkmd-new-armhf"
+export TARGET_ARCH="armhf"
+export CHROOT_LOCAL_DEBS_HOME="${WORKDIR}/debs/armhf/trixie"
+```
+
+### Local deb Directory Layout
+Local debs are organized by architecture and distribution:
+```
+debs/
+├── trixie/          # arm64 local debs
+│   └── install.list
+└── armhf/
+    └── trixie/      # armhf local debs (currently empty, to be added later)
+        └── install.list
 ```
 
 ## Actions Usage
