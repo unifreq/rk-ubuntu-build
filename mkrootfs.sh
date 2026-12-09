@@ -47,15 +47,36 @@ else
 	echo
 fi
 
+# Target architecture (default: arm64, backward compatible)
+# Can be overridden in env/linux/<dist>.env via TARGET_ARCH
+TARGET_ARCH="${TARGET_ARCH:-arm64}"
+case "${TARGET_ARCH}" in
+	arm64)
+		DEB_ARCH="arm64"
+		QEMU_BIN="qemu-aarch64-static"
+		NATIVE_ARCH="aarch64"
+		;;
+	armhf)
+		DEB_ARCH="armhf"
+		QEMU_BIN="qemu-arm-static"
+		NATIVE_ARCH="armv7l"
+		;;
+	*)
+		echo "Unsupported TARGET_ARCH: ${TARGET_ARCH} (supported: arm64, armhf)"
+		exit 1
+		;;
+esac
+echo "Target architecture: ${TARGET_ARCH} (debootstrap arch: ${DEB_ARCH})"
+
 host_arch=$(uname -m)
-if [ "${host_arch}" == "aarch64" ];then
+if [ "${host_arch}" == "${NATIVE_ARCH}" ];then
 	CROSS_FLAG=0
 else
 	CROSS_FLAG=1
 fi
 
-if [ $CROSS_FLAG -eq 1 ] && [ ! -x "/usr/bin/qemu-aarch64-static" ];then
-	echo "/usr/bin/qemu-aarch64-static not found, please install qemu-aarch64-static!"
+if [ $CROSS_FLAG -eq 1 ] && [ ! -x "/usr/bin/${QEMU_BIN}" ];then
+	echo "/usr/bin/${QEMU_BIN} not found, please install qemu-user-static!"
 	echo "example: sudo apt install qemu-user-static"
 	exit 1
 fi
@@ -177,10 +198,10 @@ if [ -f "${output_dir}/stage1-ok" ];then
 	echo "Stage 1 has been skipped."
 else
 	if [ $CROSS_FLAG -eq 1 ];then
-		/usr/sbin/debootstrap --arch=arm64 --foreign ${os_release} ${output_dir} "$DEBOOTSTRAP_MIRROR"
+		/usr/sbin/debootstrap --arch=${DEB_ARCH} --foreign ${os_release} ${output_dir} "$DEBOOTSTRAP_MIRROR"
 		ret=$?
 	else
-		/usr/sbin/debootstrap --arch=arm64 ${os_release} ${output_dir} "$DEBOOTSTRAP_MIRROR"
+		/usr/sbin/debootstrap --arch=${DEB_ARCH} ${os_release} ${output_dir} "$DEBOOTSTRAP_MIRROR"
 		ret=$?
 	fi
 
@@ -188,7 +209,7 @@ else
 		echo "Stage 1 failed! Exit code: $ret"
 		if ask_force_pass "1" "${output_dir}/stage1-ok"; then
 			if [ $CROSS_FLAG -eq 1 ];then
-				mkdir -p ${output_dir}/usr/bin && cp -fv /usr/bin/qemu-aarch64-static "${output_dir}/usr/bin/"
+				mkdir -p ${output_dir}/usr/bin && cp -fv /usr/bin/${QEMU_BIN} "${output_dir}/usr/bin/"
 			fi
 		else
 			exit 1
@@ -234,7 +255,7 @@ fi
 # third stage
 echo "Stage 3 ..."
 if [ $CROSS_FLAG -eq 1 ];then
-	mkdir -p ${output_dir}/usr/bin && cp -fv /usr/bin/qemu-aarch64-static "${output_dir}/usr/bin/"
+	mkdir -p ${output_dir}/usr/bin && cp -fv /usr/bin/${QEMU_BIN} "${output_dir}/usr/bin/"
 fi
 # 阻止服务启动
 cat > ${output_dir}/usr/sbin/policy-rc.d <<'EOF'
@@ -275,7 +296,7 @@ else
 fi
 
 if [ $CROSS_FLAG -eq 1 ];then
-	chroot ${output_dir} /usr/bin/qemu-aarch64-static /bin/bash /tmp/chroot.sh || \
+	chroot ${output_dir} /usr/bin/${QEMU_BIN} /bin/bash /tmp/chroot.sh || \
 		{ echo "Stage 3 failed!"; unbind; exit 1; }
 else
 	chroot ${output_dir} /bin/bash /tmp/chroot.sh || \
@@ -287,6 +308,6 @@ unbind
 echo 'done'
 echo
 
-[ $CROSS_FLAG -eq 1 ] && rm ${output_dir}/usr/bin/qemu-aarch64-static
+[ $CROSS_FLAG -eq 1 ] && rm ${output_dir}/usr/bin/${QEMU_BIN}
 [ -f ${SOURCES_LIST_ORIG} ] && cp -v ${SOURCES_LIST_ORIG} ${output_dir}/etc/apt/sources.list
 exit 0
